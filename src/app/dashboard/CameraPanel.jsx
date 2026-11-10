@@ -7,11 +7,12 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const MEDIA_HOST = "172.31.7.234";
-const MEDIA_PORT = 8888;
-const DEVICE_IP = "172.31.0.130";
+const MEDIA_HOST = process.env.NEXT_PUBLIC_MEDIA_HOST;
+const MEDIA_PORT = process.env.NEXT_PUBLIC_MEDIA_PORT;
+const MEDIA_STREAM = process.env.NEXT_PUBLIC_MEDIA_STREAM;
+const DEVICE_IP = process.env.NEXT_PUBLIC_DEVICE_IP;
 
-export default function CameraPanel({ title = "Biométrico 1", isOpen = false }) {
+export default function CameraPanel({ title = process.env.NEXT_PUBLIC_DEVICE_NAME, isOpen = false }) {
   const videoRef = useRef(null);
   const [live, setLive] = useState(false);
   const [error, setError] = useState(false);
@@ -22,7 +23,7 @@ export default function CameraPanel({ title = "Biométrico 1", isOpen = false })
     const video = videoRef.current;
     if (!video) return;
 
-    const hlsUrl = `http://${MEDIA_HOST}:${MEDIA_PORT}/biometrico1/index.m3u8`;
+    const hlsUrl = `http://${MEDIA_HOST}:${MEDIA_PORT}/${MEDIA_STREAM}/index.m3u8`;
     const script = document.createElement("script");
     script.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.4.12/hls.min.js";
     script.onload = () => {

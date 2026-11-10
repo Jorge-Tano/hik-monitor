@@ -9,7 +9,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 
-const SUB_SYS_ID = 1;
+const SUB_SYS_ID = Number(process.env.NEXT_PUBLIC_ALARM_SUB_SYS_ID);
 
 const ZONE_TYPE_ICON = {
   magneticContact: "🚪",

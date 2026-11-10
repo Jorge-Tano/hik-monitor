@@ -166,10 +166,10 @@ export class AlarmPanel {
 // ============================================================
 // CONFIGURACION — ajusta aqui tus credenciales
 // ============================================================
-const ALARM_PANEL_IP = "172.31.7.126";
-const ALARM_PANEL_USER = "2callvzla@gmail.com";
-const ALARM_PANEL_PASSWORD = "Th#J115;";
-const SUB_SYS_ID = 1; // "Local Principal"
+const ALARM_PANEL_IP = process.env.ALARM_PANEL_IP;
+const ALARM_PANEL_USER = process.env.ALARM_PANEL_USER;
+const ALARM_PANEL_PASSWORD = process.env.ALARM_PANEL_PASSWORD;
+const SUB_SYS_ID = Number(process.env.ALARM_SUB_SYS_ID); // "Local Principal"
 const POLL_INTERVAL_MS = 5000;
 
 // globalThis se usa para sobrevivir hot-reloads en modo desarrollo

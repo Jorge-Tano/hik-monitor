@@ -6,11 +6,11 @@
 import { Pool } from "pg";
 
 const DB_CONFIG = {
-  host: "172.31.7.234",
-  port: 5433,
-  database: "Acceso_puerta",
-  user: "postgres",
-  password: "PostgreSQL123!",
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT),
+  database: process.env.DB_NAME,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
 };
 
 const g = globalThis;
@@ -31,13 +31,19 @@ export async function initDb() {
       category TEXT NOT NULL DEFAULT 'access',
       device_ip INET,
       picture_url TEXT,
-      local_photo_file TEXT
+      local_photo_file TEXT,
+      serial_no BIGINT
     );
     CREATE INDEX IF NOT EXISTS idx_access_events_time ON access_events (event_time DESC);
     CREATE INDEX IF NOT EXISTS idx_access_events_name ON access_events (name);
     DO $$ BEGIN
       ALTER TABLE access_events ADD COLUMN IF NOT EXISTS local_photo_file TEXT;
     EXCEPTION WHEN duplicate_column THEN NULL; END $$;
+    DO $$ BEGIN
+      ALTER TABLE access_events ADD COLUMN IF NOT EXISTS serial_no BIGINT;
+    EXCEPTION WHEN duplicate_column THEN NULL; END $$;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_access_events_device_serial
+      ON access_events (device_ip, serial_no) WHERE serial_no IS NOT NULL;
   `;
   try {
     await pool.query(sql);
@@ -48,14 +54,18 @@ export async function initDb() {
   }
 }
 
-// Guarda un evento de acceso (fire-and-forget recomendado desde el caller)
+// Guarda un evento de acceso (fire-and-forget recomendado desde el caller).
+// Si el evento trae serialNo (id del dispositivo) y ya existe uno guardado
+// con el mismo device_ip+serial_no, no se duplica -- devuelve null en ese caso.
 export async function saveAccessEvent(event) {
   const sql = `
-    INSERT INTO access_events (event_time, name, door, status, category, device_ip, picture_url, local_photo_file)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    INSERT INTO access_events (event_time, name, door, status, category, device_ip, picture_url, local_photo_file, serial_no)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    ON CONFLICT (device_ip, serial_no) WHERE serial_no IS NOT NULL DO NOTHING
+    RETURNING id
   `;
   try {
-    await pool.query(sql, [
+    const result = await pool.query(sql, [
       event.time,
       event.name || "Desconocido",
       event.door,
@@ -64,9 +74,12 @@ export async function saveAccessEvent(event) {
       event.deviceIp || null,
       event.pictureURL || null,
       event.localPhotoFile || null,
+      event.serialNo || null,
     ]);
+    return result.rows[0]?.id ?? null;
   } catch (err) {
     console.error("❌ PostgreSQL save:", err.message);
+    return null;
   }
 }
 

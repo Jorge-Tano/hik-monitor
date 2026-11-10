@@ -16,7 +16,11 @@ import crypto from "crypto";
 // Dispositivos conocidos (mismo diccionario que el bridge Python)
 // ============================================================
 export const DEVICES = {
-  "172.31.0.130": { user: "admin", password: "Tattered3483", name: "Biométrico 1" },
+  [process.env.DEVICE_IP]: {
+    user: process.env.DEVICE_USER,
+    password: process.env.DEVICE_PASSWORD,
+    name: process.env.DEVICE_NAME,
+  },
 };
 
 // ============================================================
@@ -270,6 +274,87 @@ export async function fetchDevicePhoto(ip, pictureUrl) {
 
   const arrayBuffer = await resp.arrayBuffer();
   return { buffer: Buffer.from(arrayBuffer), contentType: "image/jpeg" };
+}
+
+// ============================================================
+// 5b. SINCRONIZACION: trae los eventos de HOY desde el historial del
+// dispositivo (AcsEvent). Sirve de respaldo cuando el push HTTP del
+// biometrico no llega (solo manda heartbeat, no los eventos reales).
+// ============================================================
+export async function fetchTodayAcsEvents(ip) {
+  const device = DEVICES[ip];
+  if (!device) return [];
+
+  // Colombia no tiene horario de verano -> offset fijo -05:00, igual que
+  // el que ya reporta el propio dispositivo en el campo "time".
+  const dateStr = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
+  const startTime = `${dateStr}T00:00:00-05:00`;
+  const endTime = `${dateStr}T23:59:59-05:00`;
+  const searchID = `sync-${Date.now()}`;
+  const url = `http://${ip}/ISAPI/AccessControl/AcsEvent?format=json`;
+
+  const items = [];
+  let position = 0;
+  const MAX_PAGES = 30; // resguardo contra loop infinito
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const body = JSON.stringify({
+      AcsEventCond: {
+        searchID,
+        searchResultPosition: position,
+        maxResults: 30,
+        major: 5,
+        minor: 0, // 0 = todos los subtipos (filtramos por MINOR_MAP despues)
+        startTime,
+        endTime,
+      },
+    });
+
+    const resp = await digestFetch(url, {
+      method: "POST",
+      username: device.user,
+      password: device.password,
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    if (!resp.ok) break;
+
+    const data = await resp.json();
+    const pageItems = data?.AcsEvent?.InfoList || [];
+    items.push(...pageItems);
+
+    const numOfMatches = data?.AcsEvent?.numOfMatches ?? 0;
+    if (data?.AcsEvent?.responseStatusStrg !== "MORE" || numOfMatches === 0) break;
+    position += numOfMatches;
+  }
+
+  // Normaliza al mismo formato que parseAccessEvent(), descartando lo que
+  // no sea acceso (puerta, boton) igual que el filtro del receptor push.
+  return items
+    .map((item) => {
+      const info = MINOR_MAP[item.minor];
+      if (!info) return null;
+
+      const picUrl = item.pictureURL || null;
+      return {
+        type: "access_event",
+        id: item.serialNo,
+        serialNo: item.serialNo,
+        name: item.name || item.cardNo || "—",
+        door: String(item.doorNo || "1"),
+        time: item.time,
+        status: info.status,
+        description: info.desc,
+        deviceIp: ip,
+        pictureURL: picUrl,
+        localPhotoFile: null,
+        picture: picUrl ? `/api/access?photo=1&ip=${ip}&url=${encodeURIComponent(picUrl)}` : null,
+        faceRect: item.FaceRect || null,
+      };
+    })
+    .filter(Boolean);
 }
 
 // ============================================================

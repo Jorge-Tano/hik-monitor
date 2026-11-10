@@ -12,9 +12,10 @@ import AlarmPanel from "./AlarmPanel";
 import AccessPanel from "./AccessPanel";
 import CameraPanel from "./CameraPanel";
 import StatsRow from "./StatsRow";
+import LastEntryPanel from "./LastEntryPanel";
 
-const SUB_SYS_ID = 1;
-const DOOR_ZONE_ID = 0; // id de la zona "Puerta principal" en la alarma
+const SUB_SYS_ID = Number(process.env.NEXT_PUBLIC_ALARM_SUB_SYS_ID);
+const DOOR_ZONE_ID = Number(process.env.NEXT_PUBLIC_DOOR_ZONE_ID); // id de la zona "Puerta principal" en la alarma
 
 // --- Sonido -----------------------------------------------------------------
 function playBeep(type = "access") {
@@ -64,6 +65,11 @@ export default function DashboardPage() {
   const [accessEvents, setAccessEvents] = useState([]);
   const [accessConnected, setAccessConnected] = useState(false);
   const [newEventId, setNewEventId] = useState(null);
+
+  // --- Boton de panico / emergencia (abre todas las puertas + suena alarma) ---
+  const [panicLoading, setPanicLoading] = useState(false);
+  const [panicMsg, setPanicMsg] = useState(null);
+  const [panicActive, setPanicActive] = useState(false);
 
   // --- Sonido / notificaciones ---
   const [soundOn, setSoundOn] = useState(true);
@@ -125,6 +131,18 @@ export default function DashboardPage() {
             sendNotif("🚨 Alarma sonando", "La sirena se activó", "alarm-sounding");
           }
         }
+        // Disparado automaticamente por /api/earthquake-check (sismo detectado)
+        // -- enciende el mismo estado visual que el boton de panico manual.
+        if (event.type === "panic_triggered") {
+          setPanicActive(true);
+          setPanicMsg(
+            event.reason === "sismo"
+              ? `🌎 Sismo M${event.magnitud} detectado (${event.fuente}) — puerta ${event.doorOk ? "abierta" : "FALLO al abrir"}`
+              : "Panico activado automaticamente"
+          );
+          if (soundRef.current) playBeep("alarm");
+          sendNotif("🚨 Apertura automática de puerta", event.reason === "sismo" ? `Sismo M${event.magnitud} detectado` : "Evento de pánico", "panic-auto");
+        }
       } catch (_) { }
     };
 
@@ -148,7 +166,76 @@ export default function DashboardPage() {
   }, []);
 
   // ==========================================================
-  // Conexion SSE: ACCESO
+  // Boton de panico / emergencia
+  // Deja la puerta en modo "alwaysOpen" (permanece abierta) Y activa la
+  // sirena de alarma al mismo tiempo.
+  // La parte de la puerta ya usa el endpoint real (/api/door, cmd:"alwaysOpen").
+  // La parte de la alarma sigue siendo un supuesto -- falta confirmar
+  // el nombre real de la accion en lib/alarm.js / /api/alarm/route.js.
+  // ==========================================================
+  const handlePanicButton = useCallback(async () => {
+    if (panicLoading) return;
+
+    // Si ya esta activo, este click actua como "apagar": cierra la puerta
+    // y quita el parpadeo. Asi el mismo boton sirve para encender/apagar.
+    if (panicActive) {
+      setPanicLoading(true);
+      setPanicMsg(null);
+      try {
+        const doorResp = await fetch("/api/door", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmd: "close" }),
+        });
+        const d = await doorResp.json().catch(() => ({ ok: false }));
+        if (d.ok === true) {
+          setPanicActive(false);
+          setPanicMsg("Puerta cerrada. Botón de pánico desactivado.");
+        } else {
+          setPanicMsg("No se pudo cerrar la puerta -- intenta de nuevo");
+        }
+      } catch (_) {
+        setPanicMsg("Sin conexión con el servidor");
+      }
+      setPanicLoading(false);
+      return;
+    }
+
+    setPanicLoading(true);
+    setPanicMsg(null);
+
+    // NOTA: el panel AX PRO no expone (hasta donde confirmamos) un comando
+    // ISAPI para "hacer sonar la sirena a demanda" -- alarm.js solo soporta
+    // arm/disarm/clear. La sirena solo suena si una zona armada se dispara.
+    // Por ahora este boton SOLO deja la puerta abierta. En cuanto confirmes
+    // el endpoint real (inspeccionando la interfaz web nativa del panel),
+    // se agrega la segunda llamada aqui.
+    let doorOk = false;
+    try {
+      const doorResp = await fetch("/api/door", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cmd: "alwaysOpen" }),
+      });
+      // OJO: no basta con doorResp.ok (eso solo mira el status HTTP).
+      // /api/door puede responder 200 con { ok: false } si el dispositivo
+      // rechazó el comando -- hay que revisar el body.
+      const d = await doorResp.json().catch(() => ({ ok: false }));
+      doorOk = d.ok === true;
+    } catch (_) {
+      doorOk = false;
+    }
+
+    if (doorOk) {
+      setPanicActive(true);
+      setPanicMsg("Puerta en modo abierta. (Sirena: aun no implementada -- ver nota en el codigo)");
+      sendNotif("🚨 Boton de panico activado", "Puerta abierta", "panic-button");
+    } else {
+      setPanicMsg("Error: no se pudo dejar la puerta abierta -- revisa el servidor (posible fallo de digest auth o el dispositivo rechazó el comando)");
+    }
+
+    setPanicLoading(false);
+  }, [panicLoading, panicActive]);
   // ==========================================================
   useEffect(() => {
     const es = new EventSource("/api/access");
@@ -192,6 +279,7 @@ export default function DashboardPage() {
   // ==========================================================
   const doorZone = zones.find((z) => z.id === DOOR_ZONE_ID);
   const doorOpen = !!doorZone?.alarm;
+  const lastGrantedEvent = accessEvents.find((e) => e.status === "granted") || null;
 
   return (
     <div style={{
@@ -245,15 +333,54 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Boton de panico -- grande, ancho completo, facil de presionar en emergencia */}
+      <div style={{ padding: "10px 16px 0", flexShrink: 0 }}>
+        <button
+          onClick={handlePanicButton}
+          disabled={panicLoading}
+          title="Deja la puerta abierta (modo remain-open)"
+          style={{
+            width: "100%",
+            backgroundColor: panicActive ? "rgba(255,23,68,0.22)" : "rgba(255,23,68,0.1)",
+            border: `2px solid ${panicActive ? "#ff1744" : "rgba(255,23,68,0.45)"}`,
+            borderRadius: 10, color: "#ff5252",
+            fontSize: 18, fontWeight: 800, letterSpacing: 0.5,
+            padding: "16px 12px",
+            cursor: panicLoading ? "not-allowed" : "pointer",
+            opacity: panicLoading ? 0.6 : 1,
+            animation: panicActive ? "blink 1s infinite" : "none",
+            display: "flex", alignItems: "center", justifyContent: "center", gap: 10,
+          }}
+        >
+          🚨 {panicLoading ? "Procesando..." : panicActive ? "DESACTIVAR / CERRAR PUERTA" : "BOTÓN DE ALARMA"}
+        </button>
+        {panicMsg && (
+          <div style={{
+            marginTop: 6, fontSize: 11, fontWeight: 600, textAlign: "center",
+            color: panicActive ? "#ff8a80" : "#ffab40",
+          }}>
+            {panicMsg}
+          </div>
+        )}
+      </div>
+
       {/* Body: 2 columnas */}
       <div style={{ flex: 1, display: "flex", gap: 12, padding: "12px 16px", overflow: "hidden", minHeight: 0 }}>
 
-        {/* Columna izquierda: camara + alarma */}
+        {/* Columna izquierda: camara + ultima entrada */}
         <div style={{ width: "45%", flexShrink: 0, display: "flex", flexDirection: "column", gap: 10, overflow: "hidden" }}>
           <div style={{ flex: "0 0 55%", minHeight: 0 }}>
-            <CameraPanel title="Biométrico 1" isOpen={doorOpen} />
+            <CameraPanel isOpen={doorOpen} />
           </div>
-          <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <LastEntryPanel event={lastGrantedEvent} />
+          </div>
+        </div>
+
+        {/* Columna derecha: stats + alarma + registro de accesos */}
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minWidth: 0, overflow: "hidden" }}>
+          <StatsRow events={accessEvents} />
+          <div style={{ flexShrink: 0, maxHeight: "45%", overflowY: "auto" }}>
             <AlarmPanel
               armed={armed}
               sounding={sounding}
@@ -264,11 +391,6 @@ export default function DashboardPage() {
               onAction={handleAlarmAction}
             />
           </div>
-        </div>
-
-        {/* Columna derecha: stats + registro de accesos */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minWidth: 0, overflow: "hidden" }}>
-          <StatsRow events={accessEvents} />
           <AccessPanel events={accessEvents} connected={accessConnected} newId={newEventId} />
         </div>
       </div>

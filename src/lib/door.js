@@ -86,7 +86,7 @@ async function digestFetch(url, { method = "GET", username, password, body, head
  * @param {string} ip - IP del dispositivo biometrico
  * @param {string} user - usuario admin del dispositivo
  * @param {string} password - contrasena del dispositivo
- * @param {string} cmd - "open" | "close" | "stay"
+ * @param {string} cmd - "open" | "close" | "alwaysOpen" | "alwaysClose" | "resume"
  * @returns {Promise<boolean>} true si el comando se ejecuto correctamente
  */
 export async function sendDoorCommand(ip, user, password, cmd) {
@@ -103,6 +103,11 @@ export async function sendDoorCommand(ip, user, password, cmd) {
 
   const text = await resp.text();
   const ok = text.includes("<statusCode>1</statusCode>");
-  console.log(`${ok ? "✅" : "❌"} Puerta ${ip} → ${cmd}`);
+  console.log(`${ok ? "✅" : "❌"} Puerta ${ip} → ${cmd} (HTTP ${resp.status})`);
+  if (!ok) {
+    // Sin esto no hay forma de saber si fue auth (401/403), un statusCode
+    // de error distinto de 1, o el dispositivo devolviendo otra cosa.
+    console.log(`   ↳ respuesta cruda del dispositivo: ${text.slice(0, 500)}`);
+  }
   return ok;
 }

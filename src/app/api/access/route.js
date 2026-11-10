@@ -39,7 +39,7 @@ export async function POST(request) {
       console.log(`✅ ACCESO | ${event.name} | ${event.status}${event.picture ? "" : " (sin foto)"}`);
       const { serialNo, ...eventToPublish } = event;
       accessEventBus.publish(eventToPublish);
-      saveAccessEvent(eventToPublish); // fire-and-forget, no bloquea la respuesta al dispositivo
+      saveAccessEvent(event); // incluye serialNo para poder deduplicar contra /api/access/sync
 
       // Si llego sin foto NI por URL ni embebida, intentar buscarla en el
       // historial del dispositivo tras un breve delay, igual que el bridge Python.
